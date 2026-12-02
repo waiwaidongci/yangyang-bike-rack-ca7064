@@ -53,6 +53,20 @@ curl --fail http://127.0.0.1:18304/api/auth/login \
 
 180 行样本含六个点，覆盖工作日的四类架型与五类尺寸，周末按点位轮换抽查一半架型。复核总体反演、宽度限制、稀疏输入、重复调查格以及预算限制。默认保留二维，传一维可查看压缩后保留的惯量。
 
+## 合报对应图与单场防拆出
+
+街道对外公开的不是单场（单 survey）计数，而是把多个场次（可横跨多个批次）合并的架型×车身尺寸对应图。合报遵循下列规则，对应路由在 `/api/combined-publications` 与只读的 `/api/publications`。
+
+1. 分析员 `POST /api/combined-publications` 提交 `surveys`（至少两个不同场次）与可选 `dataset_ids`、`parameters`。系统把所选批次按场次范围池化，同一 survey 跨批次沿用同一稳定编号（`survey_registry`，形如 `S0001`）与同一累计计数，并对池化后的行**重新拟合** CA，保存输入 SHA-256、合报列联表计数和覆盖场次，进入 `pending_review`。重复请求复用 `Idempotency-Key`。
+2. 审核员对合报执行 `PUT /api/combined-publications/{id}/review`，沿用 0.82 的 `retained_inertia_share` 门槛；不达标只能拒绝，拒绝后需更换范围重算重审。
+3. 获批后由分析员 `POST /api/combined-publications/{id}/publish` **另行发布**。发布在单事务内取咨询锁串行化，按公开先后判定：把本次场次向量与所有已发布合报联立，若任一单场单位向量落在联立行空间内（即可由已发合报线性表出、从而被拆出单场计数），返回 `409 single_session_disclosure`，合报退回保持已批准、不修改原审核结论，由分析员换范围重算重审。
+4. 防拆出判定使用精确有理数（`fractions.Fraction`）高斯消元，而非浮点，见 `backend/src/domain/disclosure.py`。
+5. 发布重试幂等：已发布的合报按原 `publication_no` 回读，不重复登记。
+6. 已公开的图只能经 `/api/publications`（含 `{id}.csv`）读取；未发布草稿不在该公开面暴露。`GET /api/combined-publications/survey-sessions` 查看场次到稳定编号的登记。
+
+状态机：`pending_review → approved → published`，或 `pending_review → rejected`。
+
+
 ## 观测与算法
 
 每行均需提供批次内唯一的 `id`。范围、参数默认值和错误由 `/api/workflow` 与 API 共同约束。
